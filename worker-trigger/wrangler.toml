@@ -1,0 +1,25 @@
+name = "civic-commons-refresh-trigger"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Optional: serve on cohesionlab.org (uncomment and adjust once deployed)
+# routes = [
+#   { pattern = "civic-commons-refresh.cohesionlab.org/*", custom_domain = true }
+# ]
+
+# Optional safety-net cron: Mondays 04:05 UTC, 5 min after the GitHub schedule.
+# Leave commented if the GitHub schedule alone is enough.
+# [triggers]
+# crons = ["5 4 * * 1"]
+
+[vars]
+GITHUB_REPO = "CohesionLab-org/civic-commons-refreshers"
+GITHUB_WORKFLOW = "weekly-refresh.yml"
+GITHUB_REF = "main"
+# "true": the cron only triggers a run when none started in the last 6 hours.
+CRON_SKIP_IF_RECENT = "true"
+
+# Secrets (wrangler secret put <NAME>), never commit:
+#   GITHUB_DISPATCH_TOKEN  fine-grained PAT, "Actions: read and write" on the refreshers repo only
+#   TRIGGER_KEY            shared key required for POST /trigger

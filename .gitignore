@@ -1,0 +1,16 @@
+# Runtime output (never commit mirrored data or status)
+refreshers/state/
+refreshers/work/
+refreshers/logs/
+refreshers/raw/
+refreshers/baselines/
+refreshers/refresh_status*.json
+refreshers/.run.lock
+.refresh-root/
+status/
+status-parts/
+__pycache__/
+*.pyc
+.venv/
+worker-trigger/node_modules/
+worker-trigger/.wrangler/
