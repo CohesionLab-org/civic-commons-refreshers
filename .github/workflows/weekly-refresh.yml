@@ -1,0 +1,144 @@
+name: Civic Commons weekly refresh
+
+# Mondays 04:00 UTC = 06:00 EET (winter) / 07:00 EEST (summer).
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Source to refresh"
+        type: choice
+        options: [all, ckan, csj, ccm, nbm, parliament]
+        default: all
+      dry_run:
+        description: "Probe + diff only (no Hugging Face uploads, state not advanced)"
+        type: boolean
+        default: false
+      max_new:
+        description: "Cap on new documents fetched per source"
+        type: string
+        default: "20"
+
+permissions:
+  contents: read
+  actions: read
+
+# Never run two refreshes at once (avoids concurrent HF commits to the same dataset).
+concurrency:
+  group: civic-commons-weekly-refresh
+  cancel-in-progress: false
+
+env:
+  CIVIC_REFRESH_ROOT: ${{ github.workspace }}/.refresh-root
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      sources: ${{ steps.pick.outputs.sources }}
+    steps:
+      - id: pick
+        env:
+          SRC: ${{ github.event.inputs.source || 'all' }}
+        run: |
+          case "$SRC" in
+            all|"") echo 'sources=["ckan","csj","ccm","nbm","parliament"]' >> "$GITHUB_OUTPUT" ;;
+            ckan|csj|ccm|nbm|parliament) echo "sources=[\"$SRC\"]" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unknown source: $SRC"; exit 1 ;;
+          esac
+
+  refresh:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(needs.plan.outputs.sources) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore state from the previous run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ matrix.source }}
+        run: |
+          mkdir -p "$CIVIC_REFRESH_ROOT"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=refresh-state-$SOURCE&per_page=100" \
+               --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .id // empty' || true)
+          if [ -n "$id" ]; then
+            echo "restoring artifact $id (refresh-state-$SOURCE)"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > /tmp/state.zip
+            mkdir -p "$CIVIC_REFRESH_ROOT/state"
+            unzip -o -q /tmp/state.zip -d "$CIVIC_REFRESH_ROOT/state"
+            ls -R "$CIVIC_REFRESH_ROOT" | head -50
+          else
+            echo "no previous state artifact; baselines and previous shards come from the public HF datasets"
+          fi
+
+      - name: Run refresher (${{ matrix.source }})
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SOURCE: ${{ matrix.source }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          MAX_NEW: ${{ github.event.inputs.max_new || '20' }}
+        run: |
+          args=(--only "$SOURCE" --max-new "$MAX_NEW" --status-out "status/$SOURCE.json")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python refreshers/run_weekly_refresh.py "${args[@]}"
+
+      - name: Upload refresh status
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refresh-status-${{ matrix.source }}
+          path: status/${{ matrix.source }}.json
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Save state for next week
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refresh-state-${{ matrix.source }}
+          path: ${{ github.workspace }}/.refresh-root/state/
+          if-no-files-found: ignore
+          retention-days: 90
+
+  combine:
+    needs: [plan, refresh]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: refresh-status-*
+          path: status-parts
+          merge-multiple: true
+
+      - name: Merge per-source status into refresh_status.json
+        run: python scripts/merge_status.py status-parts refresh_status.json
+
+      - name: Upload combined refresh_status.json
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refresh_status
+          path: refresh_status.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Fail if any source job failed
+        if: needs.refresh.result != 'success'
+        run: echo "one or more source jobs failed; see refresh_status.json"; exit 1
