@@ -1,0 +1,73 @@
+name: National Courts crawler (chunked)
+# Runs the instante.justice.md catalog + PDF mirror crawler in chunks of up to ~5h20m.
+# State lives in the PRIVATE HF dataset iondopomoha/moldova-legal-archive under live/courts/.
+# Same politeness as the original: one process, >= 10.5 s between requests, backoff on refusals.
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Crawl time budget in minutes (max 320)'
+        default: '320'
+permissions:
+  contents: read
+concurrency:
+  group: courts-crawler
+  cancel-in-progress: false
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      HF_TOKEN_IONDOPOMOHA: ${{ secrets.HF_TOKEN_IONDOPOMOHA }}
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+      COURTS_DIR: ${{ github.workspace }}/courts-crawler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils >/dev/null
+          pip install -q -r requirements.txt
+      - name: Restore latest state from private HF
+        id: restore
+        run: python courts-crawler/hf_state.py restore
+      - name: Crawl within time budget
+        run: |
+          cd courts-crawler/pipeline
+          rm -f STOP
+          MIN=${{ github.event.inputs.minutes || '320' }}
+          case "$MIN" in ''|*[!0-9]*) MIN=320;; esac
+          [ "$MIN" -gt 320 ] && MIN=320
+          echo "budget_minutes=$MIN"
+          python -u orchestrator.py > crawl.log 2>&1 &
+          PID=$!
+          END=$(( $(date +%s) + MIN * 60 ))
+          while kill -0 $PID 2>/dev/null && [ $(date +%s) -lt $END ]; do
+            sleep 60
+            if [ $(( $(date +%s) % 900 )) -lt 60 ]; then python ../hf_state.py counts || true; fi
+          done
+          if kill -0 $PID 2>/dev/null; then
+            echo "time budget reached; asking crawler to stop cleanly"
+            touch STOP
+            for i in $(seq 1 60); do kill -0 $PID 2>/dev/null || break; sleep 5; done
+            kill -TERM $PID 2>/dev/null || true
+            for i in $(seq 1 24); do kill -0 $PID 2>/dev/null || break; sleep 5; done
+            kill -KILL $PID 2>/dev/null || true
+          fi
+          wait $PID && RC=0 || RC=$?
+          rm -f STOP
+          echo "crawler exit rc=$RC"
+          echo "--- progress lines (counts only) ---"
+          grep -E '^\[.*\] (START|CATALOG|SHARD|UPLOAD|BACKOFF|DISK|EXIT|CRASH|IMPORT|INGEST|SEED)' crawl.log | sed -E 's/BACKOFF (refusal|transient) [^;]*;/BACKOFF \1 ...;/' | tail -n 400 || true
+          echo "--- pdf outcomes ---"
+          grep -oE '^\[.*\] PDF [0-9A-Fa-f-]+ HTTP [0-9]+' crawl.log | awk '{print $NF}' | sort | uniq -c || true
+          grep -cE 'extract=ok' crawl.log | sed 's/^/pdf_extract_ok=/' || true
+          python ../hf_state.py counts
+          if [ "$RC" != "0" ]; then echo "crawler exited abnormally"; exit 1; fi
+      - name: Save state to private HF
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        run: python courts-crawler/hf_state.py save "gh${{ github.run_id }}"

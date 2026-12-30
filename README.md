@@ -52,3 +52,37 @@ npx wrangler deploy
 ```
 
 To serve `/status` on cohesionlab.org, uncomment the route in `wrangler.toml`.
+
+## National Courts crawler (chunked on GitHub Actions)
+
+The instante.justice.md catalog + PDF crawler runs here in chunks of up to about 5h20m, every 6 hours
+(`.github/workflows/courts-crawler.yml`). Code is in `courts-crawler/`. It keeps the original politeness:
+one process, at least 10.5 seconds between requests, and long back-offs if the site refuses.
+
+Where things live: progress (state database, catalog, packed shards, temporary PDFs) is saved only in the
+**private** Hugging Face dataset `iondopomoha/moldova-legal-archive`, under `live/courts/`.
+`live/courts/LATEST.json` points to the newest snapshot in `live/courts/snapshots/`. Finished shards of
+extracted text also go to `incremental_shards/` in that dataset. Nothing crawled is committed to this repo.
+The repo secret `HF_TOKEN_IONDOPOMOHA` gives the workflow access to that dataset.
+
+**Pause:** GitHub → Actions → "National Courts crawler (chunked)" → "…" → *Disable workflow*.
+A chunk already running finishes and saves its state. You can also cancel it; the next run then resumes
+from the last saved snapshot.
+
+**Resume:** same menu → *Enable workflow*, or *Run workflow* to start a chunk right away.
+
+**Run by hand elsewhere (restore):** on any machine with Python 3.13, poppler-utils and the packages in
+`requirements.txt`:
+
+```bash
+export HF_TOKEN_IONDOPOMOHA=...   # token with access to the private dataset
+cd courts-crawler
+python hf_state.py restore        # downloads the newest snapshot and checks its checksum
+python hf_state.py counts         # prints slice/doc counts
+cd pipeline && python -u orchestrator.py
+# afterwards, with the crawler stopped:
+cd .. && python hf_state.py save manual
+```
+
+Only one copy of the crawler may run at a time. Disable this workflow before running it elsewhere.
+Older dated backups are under `backups/2026-12-29/` and `backups/2026-12-30/` in the same dataset (see their `RESTORE.md`).

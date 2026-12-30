@@ -14,3 +14,14 @@ __pycache__/
 .venv/
 worker-trigger/node_modules/
 worker-trigger/.wrangler/
+
+# Courts crawler state and raw files stay in private HF, never in this public repo
+courts-crawler/pipeline/*.sqlite*
+courts-crawler/pipeline/shards/
+courts-crawler/pipeline/pdf_tmp/
+courts-crawler/pipeline/*.log
+courts-crawler/pipeline/*.pid
+courts-crawler/pipeline/*.lock
+courts-crawler/pipeline/status.json
+courts-crawler/pipeline/STOP
+courts-crawler/instante-catalog/
