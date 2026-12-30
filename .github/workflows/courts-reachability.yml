@@ -1,0 +1,26 @@
+name: Courts reachability test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Two polite requests to instante.justice.md
+        run: |
+          set -u
+          UA='CivicCommons-Moldova/1.0'
+          probe() {
+            code=$(curl -s -o body.html -D hdr.txt -A "$UA" --max-time 60 -w '%{http_code}' "$1" || echo ERR)
+            size=$(wc -c < body.html)
+            chal=$(grep -ciE 'cf-chl|challenge-platform|Just a moment|cf-mitigated|captcha' body.html || true)
+            server=$(grep -i '^server:' hdr.txt | tr -d '\r' | head -1)
+            rows=$(grep -o 'pigd_integration/pdf/' body.html | wc -l)
+            pdf=$(head -c 5 body.html | grep -c '%PDF' || true)
+            echo "RESULT $2 http=$code bytes=$size challenge_markers=$chal pdf_links=$rows is_pdf=$pdf $server"
+          }
+          probe 'https://instante.justice.md/ro/hotaririle-instantei?Instance=20&Tipul_dosarului=2&date=2026-01-01+TO+2026-12-31&items_per_page=50&page=0' catalog
+          sleep 11
+          probe 'https://instante.justice.md/pigd_integration/pdf/373ED2E4-6D29-488A-BFA7-698291FAFCFE' pdf
