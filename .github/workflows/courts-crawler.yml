@@ -61,6 +61,7 @@ jobs:
           wait $PID && RC=0 || RC=$?
           rm -f STOP
           echo "crawler exit rc=$RC"
+          if [ "$RC" != "0" ]; then echo "--- crawler error (last lines) ---"; grep -E "Error|error|Traceback|File "" crawl.log | tail -n 15 || true; fi
           echo "--- progress lines (counts only) ---"
           grep -E '^\[.*\] (START|CATALOG|SHARD|UPLOAD|BACKOFF|DISK|EXIT|CRASH|IMPORT|INGEST|SEED)' crawl.log | sed -E 's/BACKOFF (refusal|transient) [^;]*;/BACKOFF \1 ...;/' | tail -n 400 || true
           echo "--- pdf outcomes ---"
